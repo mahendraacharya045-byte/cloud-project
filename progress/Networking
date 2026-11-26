@@ -1,0 +1,80 @@
+4.1 Floating IP
+bash
+openstack floating ip create public
+
+Asks OpenStack for a spare address from the public network. The VM only has a private address, so this one is what the outside world uses. You got 172.24.4.15.
+
+bash
+openstack server add floating ip web-vm 172.24.4.15
+
+Attaches that address to web-vm. OpenStack now forwards anything sent to 172.24.4.15 to the VM's private address.
+
+4.2 Laptop reaches the VM, VM reaches the internet
+bash
+sudo ip link set br-ex up
+
+br-ex is the virtual bridge that connects OpenStack's public network to the laptop. It was DOWN, which is why ping and SSH timed out. This turns it on.
+
+bash
+sudo ip addr add 172.24.4.1/24 dev br-ex
+
+Gives the laptop an address on the same network as the floating IP (172.24.4.x). Without it, the laptop has no route to 172.24.4.15.
+
+bash
+sudo sysctl -w net.ipv4.ip_forward=1
+
+Lets the laptop pass packets from one network interface to another, here br-ex and Wi-Fi. It is off by default and only lasts until reboot, which is why start-demo.sh exists.
+
+bash
+sudo iptables -t nat -A POSTROUTING -s 172.24.4.0/24 -o wlo1 -j MASQUERADE
+
+This is the VM's internet access.
+
+-t nat uses the NAT rules table.
+-A POSTROUTING adds the rule at the end of the chain that handles packets leaving the laptop.
+-s 172.24.4.0/24 matches packets coming from the VM network.
+-o wlo1 matches packets going out through the Wi-Fi card.
+-j MASQUERADE replaces the VM's source address with the laptop's Wi-Fi address, so replies come back to the laptop.
+bash
+sudo iptables -I FORWARD -s 172.24.4.0/24 -j ACCEPT
+sudo iptables -I FORWARD -d 172.24.4.0/24 -j ACCEPT
+
+The firewall must allow traffic passing through the laptop. -I inserts the rule at the top of the chain. The first rule allows traffic from the VM network (-s), and the second allows traffic to it (-d), which covers replies.
+
+4.3 DNS 
+bash
+openstack subnet set --dns-nameserver 8.8.8.8 --dns-nameserver 1.1.1.1 private-subnet
+
+Tells the private subnet to give its VMs Google (8.8.8.8) and Cloudflare (1.1.1.1) as DNS servers. This lets the VM turn names like archive.ubuntu.com into addresses.
+
+bash
+openstack server reboot web-vm --wait
+
+Reboots the VM so it picks up the new DNS settings. --wait makes the command wait until the reboot finishes.
+
+4.4 Port forward for the phone 
+bash
+sudo iptables -t nat -A PREROUTING -p tcp --dport 8080 -j DNAT --to-destination 172.24.4.15:80
+
+PREROUTING handles packets as they arrive. Any TCP packet sent to laptop port 8080 has its destination changed to 172.24.4.15:80, which is Nginx.
+
+bash
+sudo iptables -I FORWARD -p tcp -d 172.24.4.15 --dport 80 -j ACCEPT
+
+Lets that redirected web traffic pass through the laptop's firewall.
+
+bash
+sudo iptables -t nat -A POSTROUTING -d 172.24.4.15 -p tcp --dport 80 -j MASQUERADE
+
+Rewrites the source address to the laptop's own address, so the VM replies to the laptop and not directly to the phone.
+
+4.5 Test 
+bash
+ping -c 3 172.24.4.15
+
+Sends 3 pings. 0% packet loss means the network path works.
+
+bash
+ssh -i ~/webkey.pem ubuntu@172.24.4.15
+
+Logs in to the VM as user ubuntu with your private key (-i).
